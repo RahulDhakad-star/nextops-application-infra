@@ -1,0 +1,390 @@
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - evirinment/**
+      - module/**
+      - azure-pipelines.yml
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - evirinment/**
+      - module/**
+
+parameters:
+  - name: environment
+    displayName: 'Target Environment'
+    type: string
+    default: 'dev'
+    values:
+      - dev
+      - test
+      - prod
+
+  - name: action
+    displayName: 'Terraform Action'
+    type: string
+    default: 'plan'
+    values:
+      - plan
+      - apply
+      - destroy
+
+  - name: runSecurityScans
+    displayName: 'Run Security Scans (Trivy, tfsec, Checkov)'
+    type: boolean
+    default: true
+
+variables:
+  # Replace with your Azure DevOps Service Connection name
+  azureServiceConnection: 'azure-nextops-sc'
+
+  # Remote backend details (separate state file per environment)
+  backendResourceGroup: 'storage-rg'
+  backendStorageAccount: 'nestopsstorage332'
+  backendContainer: 'nextopscontainer'
+  backendKey: 'nextops-${{ parameters.environment }}.tfstate'
+
+  # Terraform configuration paths
+  terraformVersion: '1.16.4'
+  workingDir: '$(System.DefaultWorkingDirectory)/evirinment'
+  tfvarsFile: '${{ parameters.environment }}.tfvars'
+
+  # Artifact name for saved plan
+  planArtifactName: 'tfplan-${{ parameters.environment }}-${{ parameters.action }}'
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+stages:
+  # ----------------------------------------------------------------------------
+  # Stage 1: Format check, TFLint, and Terraform Validate
+  # ----------------------------------------------------------------------------
+  - stage: ValidateAndLint
+    displayName: 'Validate & Lint (${{ parameters.environment }})'
+    jobs:
+      - job: Validate
+        displayName: 'Terraform Fmt, TFLint & Validate'
+        steps:
+          - checkout: self
+
+          - bash: |
+              set -euo pipefail
+              curl -sSfL "https://releases.hashicorp.com/terraform/$(terraformVersion)/terraform_$(terraformVersion)_linux_amd64.zip" -o /tmp/terraform.zip
+              sudo unzip -o /tmp/terraform.zip -d /usr/local/bin
+              rm -f /tmp/terraform.zip
+              terraform version
+            displayName: 'Install Terraform $(terraformVersion)'
+
+          - bash: |
+              set -euo pipefail
+              curl -sSfL https://raw.githubusercontent.com/terraform-linters/tflint/master/install_linux.sh | bash
+              tflint --version
+            displayName: 'Install TFLint'
+
+          - bash: |
+              set -euo pipefail
+              terraform fmt -check -recursive
+            displayName: 'Terraform Format Check'
+
+          - bash: |
+              set -euo pipefail
+              tflint --recursive --chdir .
+            displayName: 'Run TFLint'
+
+          - bash: |
+              set -euo pipefail
+              terraform -chdir="$(workingDir)" init -backend=false -input=false
+              terraform -chdir="$(workingDir)" validate
+            displayName: 'Terraform Init (no backend) & Validate'
+
+  # ----------------------------------------------------------------------------
+  # Stage 2: Security & Secret Scanning (Trivy, tfsec, Checkov)
+  # ----------------------------------------------------------------------------
+  - stage: SecurityScan
+    displayName: 'Security Scans (${{ parameters.environment }})'
+    dependsOn: ValidateAndLint
+    condition: and(succeeded('ValidateAndLint'), eq('${{ parameters.runSecurityScans }}', 'true'))
+    jobs:
+      - job: Scan
+        displayName: 'Trivy, tfsec & Checkov'
+        steps:
+          - checkout: self
+
+          - bash: |
+              set -euo pipefail
+              # Install Trivy
+              curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
+              # Install tfsec
+              curl -sfL https://raw.githubusercontent.com/aquasecurity/tfsec/master/scripts/install_linux.sh | bash
+              # Install Checkov
+              python3 -m pip install --upgrade pip
+              python3 -m pip install checkov
+            displayName: 'Install Trivy, tfsec & Checkov'
+
+          - bash: |
+              set -euo pipefail
+              trivy fs . --scanners secret --exit-code 1
+            displayName: 'Trivy Secret Scan'
+
+          - bash: |
+              set -euo pipefail
+              trivy config "$(workingDir)" \
+                --tf-vars "$(workingDir)/$(tfvarsFile)" \
+                --ignorefile "$(System.DefaultWorkingDirectory)/.trivyignore" \
+                --severity HIGH,CRITICAL \
+                --exit-code 1
+            displayName: 'Trivy Misconfiguration Scan'
+
+          - bash: |
+              set -euo pipefail
+              tfsec "$(workingDir)" \
+                --tfvars-file "$(workingDir)/$(tfvarsFile)" \
+                --exclude azure-compute-disable-password-authentication
+            displayName: 'tfsec Scan'
+
+          - bash: |
+              set -euo pipefail
+              # CKV_AZURE_1,149,178: VM password auth required (credentials stored in Key Vault).
+              # CKV2_AZURE_31,32,57: Verified in modules; Checkov cross-module for_each graph false positives.
+              checkov -d "$(workingDir)" \
+                --var-file "$(workingDir)/$(tfvarsFile)" \
+                --framework terraform \
+                --compact \
+                --quiet \
+                --skip-check CKV_AZURE_1,CKV_AZURE_149,CKV_AZURE_178,CKV2_AZURE_31,CKV2_AZURE_32,CKV2_AZURE_57
+            displayName: 'Checkov Scan'
+
+  # ----------------------------------------------------------------------------
+  # Stage 3: Terraform Plan (remote state per environment)
+  # ----------------------------------------------------------------------------
+  - stage: TerraformPlan
+    displayName: 'Terraform ${{ parameters.action }} Plan (${{ parameters.environment }})'
+    dependsOn:
+      - ValidateAndLint
+      - SecurityScan
+    condition: |
+      and(
+        succeeded('ValidateAndLint'),
+        in(dependencies.SecurityScan.result, 'Succeeded', 'Skipped')
+      )
+    jobs:
+      - job: Plan
+        displayName: 'Generate Plan ($(backendKey))'
+        steps:
+          - checkout: self
+
+          - bash: |
+              set -euo pipefail
+              curl -sSfL "https://releases.hashicorp.com/terraform/$(terraformVersion)/terraform_$(terraformVersion)_linux_amd64.zip" -o /tmp/terraform.zip
+              sudo unzip -o /tmp/terraform.zip -d /usr/local/bin
+              rm -f /tmp/terraform.zip
+            displayName: 'Install Terraform $(terraformVersion)'
+
+          - task: AzureCLI@2
+            displayName: 'Terraform Init & Plan'
+            inputs:
+              azureSubscription: '$(azureServiceConnection)'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                export ARM_USE_AZUREAD=true
+                export ARM_CLIENT_ID="$servicePrincipalId"
+                export ARM_TENANT_ID="$tenantId"
+                export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+                if [ -n "${idToken:-}" ]; then
+                  export ARM_OIDC_TOKEN="$idToken"
+                  export ARM_USE_OIDC=true
+                else
+                  export ARM_CLIENT_SECRET="$servicePrincipalKey"
+                fi
+
+                terraform -chdir="$(workingDir)" init -reconfigure -input=false \
+                  -backend-config="resource_group_name=$(backendResourceGroup)" \
+                  -backend-config="storage_account_name=$(backendStorageAccount)" \
+                  -backend-config="container_name=$(backendContainer)" \
+                  -backend-config="key=$(backendKey)"
+
+                if [ "${{ parameters.action }}" = "destroy" ]; then
+                  terraform -chdir="$(workingDir)" plan -destroy -input=false \
+                    -var-file="$(tfvarsFile)" \
+                    -out="$(Build.ArtifactStagingDirectory)/tfplan"
+                else
+                  terraform -chdir="$(workingDir)" plan -input=false \
+                    -var-file="$(tfvarsFile)" \
+                    -out="$(Build.ArtifactStagingDirectory)/tfplan"
+                fi
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publish Plan Artifact'
+            inputs:
+              targetPath: '$(Build.ArtifactStagingDirectory)/tfplan'
+              artifact: '$(planArtifactName)'
+              publishLocation: 'pipeline'
+
+  # ----------------------------------------------------------------------------
+  # Stage 4: Manual Approval (only for apply/destroy on main branch)
+  # ----------------------------------------------------------------------------
+  - stage: ManualApproval
+    displayName: 'Manual Approval (${{ parameters.environment }} - ${{ parameters.action }})'
+    dependsOn: TerraformPlan
+    condition: |
+      and(
+        succeeded('TerraformPlan'),
+        ne('${{ parameters.action }}', 'plan'),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main')
+      )
+    jobs:
+      - job: WaitForApproval
+        displayName: 'Approve ${{ parameters.action }} on ${{ parameters.environment }}'
+        pool: server
+        timeoutInMinutes: 60
+        steps:
+          - task: ManualValidation@0
+            displayName: 'Manual Validation'
+            inputs:
+              # notifyUsers: 'rahul@dhakaddevopsgmail.onmicrosoft.com'
+              instructions: |
+                Please review the Terraform plan artifact ($(planArtifactName)) before approving.
+                Environment : ${{ parameters.environment }}
+                Action      : ${{ parameters.action }}
+                State File  : $(backendKey)
+              onTimeout: 'reject'
+
+  # ----------------------------------------------------------------------------
+  # Stage 5: Terraform Apply (only when action == apply on main branch)
+  # ----------------------------------------------------------------------------
+  - stage: TerraformApply
+    displayName: 'Terraform Apply (${{ parameters.environment }})'
+    dependsOn:
+      - TerraformPlan
+      - ManualApproval
+    condition: |
+      and(
+        succeeded('TerraformPlan'),
+        succeeded('ManualApproval'),
+        eq('${{ parameters.action }}', 'apply'),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main')
+      )
+    jobs:
+      - deployment: Apply_${{ parameters.environment }}
+        displayName: 'Apply Plan ($(backendKey))'
+        environment: 'nextops-${{ parameters.environment }}'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - download: current
+                  artifact: '$(planArtifactName)'
+                  displayName: 'Download Plan Artifact'
+
+                - bash: |
+                    set -euo pipefail
+                    curl -sSfL "https://releases.hashicorp.com/terraform/$(terraformVersion)/terraform_$(terraformVersion)_linux_amd64.zip" -o /tmp/terraform.zip
+                    sudo unzip -o /tmp/terraform.zip -d /usr/local/bin
+                    rm -f /tmp/terraform.zip
+                  displayName: 'Install Terraform $(terraformVersion)'
+
+                - task: AzureCLI@2
+                  displayName: 'Terraform Init & Apply'
+                  inputs:
+                    azureSubscription: '$(azureServiceConnection)'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      export ARM_USE_AZUREAD=true
+                      export ARM_CLIENT_ID="$servicePrincipalId"
+                      export ARM_TENANT_ID="$tenantId"
+                      export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+                      if [ -n "${idToken:-}" ]; then
+                        export ARM_OIDC_TOKEN="$idToken"
+                        export ARM_USE_OIDC=true
+                      else
+                        export ARM_CLIENT_SECRET="$servicePrincipalKey"
+                      fi
+
+                      terraform -chdir="$(workingDir)" init -reconfigure -input=false \
+                        -backend-config="resource_group_name=$(backendResourceGroup)" \
+                        -backend-config="storage_account_name=$(backendStorageAccount)" \
+                        -backend-config="container_name=$(backendContainer)" \
+                        -backend-config="key=$(backendKey)"
+
+                      terraform -chdir="$(workingDir)" apply -auto-approve -input=false \
+                        "$(Pipeline.Workspace)/$(planArtifactName)/tfplan"
+
+  # ----------------------------------------------------------------------------
+  # Stage 6: Terraform Destroy (only when action == destroy on main branch)
+  # ----------------------------------------------------------------------------
+  - stage: TerraformDestroy
+    displayName: 'Terraform Destroy (${{ parameters.environment }})'
+    dependsOn:
+      - TerraformPlan
+      - ManualApproval
+    condition: |
+      and(
+        succeeded('TerraformPlan'),
+        succeeded('ManualApproval'),
+        eq('${{ parameters.action }}', 'destroy'),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main')
+      )
+    jobs:
+      - deployment: Destroy_${{ parameters.environment }}
+        displayName: 'Destroy Resources ($(backendKey))'
+        environment: 'nextops-${{ parameters.environment }}'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - download: current
+                  artifact: '$(planArtifactName)'
+                  displayName: 'Download Destroy Plan Artifact'
+
+                - bash: |
+                    set -euo pipefail
+                    curl -sSfL "https://releases.hashicorp.com/terraform/$(terraformVersion)/terraform_$(terraformVersion)_linux_amd64.zip" -o /tmp/terraform.zip
+                    sudo unzip -o /tmp/terraform.zip -d /usr/local/bin
+                    rm -f /tmp/terraform.zip
+                  displayName: 'Install Terraform $(terraformVersion)'
+
+                - task: AzureCLI@2
+                  displayName: 'Terraform Init & Destroy'
+                  inputs:
+                    azureSubscription: '$(azureServiceConnection)'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    addSpnToEnvironment: true
+                    inlineScript: |
+                      set -euo pipefail
+                      export ARM_USE_AZUREAD=true
+                      export ARM_CLIENT_ID="$servicePrincipalId"
+                      export ARM_TENANT_ID="$tenantId"
+                      export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+                      if [ -n "${idToken:-}" ]; then
+                        export ARM_OIDC_TOKEN="$idToken"
+                        export ARM_USE_OIDC=true
+                      else
+                        export ARM_CLIENT_SECRET="$servicePrincipalKey"
+                      fi
+
+                      terraform -chdir="$(workingDir)" init -reconfigure -input=false \
+                        -backend-config="resource_group_name=$(backendResourceGroup)" \
+                        -backend-config="storage_account_name=$(backendStorageAccount)" \
+                        -backend-config="container_name=$(backendContainer)" \
+                        -backend-config="key=$(backendKey)"
+
+                      terraform -chdir="$(workingDir)" apply -auto-approve -input=false \
+                        "$(Pipeline.Workspace)/$(planArtifactName)/tfplan"

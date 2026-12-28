@@ -1,0 +1,3 @@
+# Accepted risk: Linux VMs use username/password authentication by requirement.
+# Credentials are generated dynamically and stored in Azure Key Vault (no hardcoded secrets).
+AZU-0039

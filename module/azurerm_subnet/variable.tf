@@ -1,1 +1,9 @@
-variable "child-subnet" {}
+variable "child-subnet" {
+  description = "Map of Azure Subnets to create."
+  type = map(object({
+    subnet_name          = string
+    resource_group_name  = string
+    virtual_network_name = string
+    address_prefixes     = list(string)
+  }))
+}
