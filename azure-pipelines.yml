@@ -468,69 +468,69 @@ stages:
 # STAGE 11 - TERRAFORM DESTROY
 # ==================================================
 
-- stage: TerraformDestroy
-  displayName: 'Terraform Destroy'
+# - stage: TerraformDestroy
+#   displayName: 'Terraform Destroy'
 
-  dependsOn: ManualApproval
+#   dependsOn: ManualApproval
 
-  condition: |
-    and(
-      succeeded('ManualApproval'),
-      eq('${{ parameters.action }}', 'destroy'),
-      eq(variables['Build.SourceBranch'], 'refs/heads/main')
-    )
+#   condition: |
+#     and(
+#       succeeded('ManualApproval'),
+#       eq('${{ parameters.action }}', 'destroy'),
+#       eq(variables['Build.SourceBranch'], 'refs/heads/main')
+#     )
 
-  jobs:
-    - deployment: Destroy
-      displayName: 'Destroy Terraform Resources'
-      environment: 'nextops-${{ parameters.environment }}'
+#   jobs:
+#     - deployment: Destroy
+#       displayName: 'Destroy Terraform Resources'
+#       environment: 'nextops-${{ parameters.environment }}'
 
-      strategy:
-        runOnce:
-          deploy:
-            steps:
-              - checkout: self
+#       strategy:
+#         runOnce:
+#           deploy:
+#             steps:
+#               - checkout: self
 
-              - download: current
-                artifact: '$(planArtifactName)'
+#               - download: current
+#                 artifact: '$(planArtifactName)'
 
-              - task: AzureCLI@2
-                displayName: 'Terraform Destroy'
-                inputs:
-                  azureSubscription: '$(azureServiceConnection)'
-                  scriptType: pscore
-                  scriptLocation: inlineScript
-                  addSpnToEnvironment: true
+#               - task: AzureCLI@2
+#                 displayName: 'Terraform Destroy'
+#                 inputs:
+#                   azureSubscription: '$(azureServiceConnection)'
+#                   scriptType: pscore
+#                   scriptLocation: inlineScript
+#                   addSpnToEnvironment: true
 
-                  inlineScript: |
-                    $ErrorActionPreference = "Stop"
+#                   inlineScript: |
+#                     $ErrorActionPreference = "Stop"
 
-                    $env:ARM_USE_AZUREAD = "true"
-                    $env:ARM_CLIENT_ID = $env:servicePrincipalId
-                    $env:ARM_TENANT_ID = $env:tenantId
-                    $env:ARM_SUBSCRIPTION_ID = (az account show --query id -o tsv)
+#                     $env:ARM_USE_AZUREAD = "true"
+#                     $env:ARM_CLIENT_ID = $env:servicePrincipalId
+#                     $env:ARM_TENANT_ID = $env:tenantId
+#                     $env:ARM_SUBSCRIPTION_ID = (az account show --query id -o tsv)
 
-                    if ($env:idToken) {
-                      $env:ARM_USE_OIDC = "true"
-                      $env:ARM_OIDC_TOKEN = $env:idToken
-                    }
-                    else {
-                      $env:ARM_CLIENT_SECRET = $env:servicePrincipalKey
-                    }
+#                     if ($env:idToken) {
+#                       $env:ARM_USE_OIDC = "true"
+#                       $env:ARM_OIDC_TOKEN = $env:idToken
+#                     }
+#                     else {
+#                       $env:ARM_CLIENT_SECRET = $env:servicePrincipalKey
+#                     }
 
-                    terraform -chdir="$(workingDir)" init -reconfigure -input=false `
-                      -backend-config="resource_group_name=$(backendResourceGroup)" `
-                      -backend-config="storage_account_name=$(backendStorageAccount)" `
-                      -backend-config="container_name=$(backendContainer)" `
-                      -backend-config="key=$(backendKey)"
+#                     terraform -chdir="$(workingDir)" init -reconfigure -input=false `
+#                       -backend-config="resource_group_name=$(backendResourceGroup)" `
+#                       -backend-config="storage_account_name=$(backendStorageAccount)" `
+#                       -backend-config="container_name=$(backendContainer)" `
+#                       -backend-config="key=$(backendKey)"
 
-                    if ($LASTEXITCODE -ne 0) {
-                      throw "Terraform Init Failed"
-                    }
+#                     if ($LASTEXITCODE -ne 0) {
+#                       throw "Terraform Init Failed"
+#                     }
 
-                    terraform -chdir="$(workingDir)" apply -auto-approve -input=false `
-                      "$(Pipeline.Workspace)\$(planArtifactName)\tfplan"
+#                     terraform -chdir="$(workingDir)" apply -auto-approve -input=false `
+#                       "$(Pipeline.Workspace)\$(planArtifactName)\tfplan"
 
-                    if ($LASTEXITCODE -ne 0) {
-                      throw "Terraform Destroy Failed"
-                    }
+#                     if ($LASTEXITCODE -ne 0) {
+#                       throw "Terraform Destroy Failed"
+#                     }
