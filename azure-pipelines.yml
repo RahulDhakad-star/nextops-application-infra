@@ -2,6 +2,7 @@ trigger:
   branches:
     include:
       - main
+      - feature/**
   paths:
     include:
       - evirinment/**
@@ -43,7 +44,7 @@ parameters:
 
 variables:
   # Replace with your Azure DevOps Service Connection name
-  azureServiceConnection: 'azure-nextops-sc'
+  azureServiceConnection: 'nextops-service'
 
   # Remote backend details (separate state file per environment)
   backendResourceGroup: 'storage-rg'
