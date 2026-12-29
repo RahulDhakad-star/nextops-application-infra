@@ -1,4 +1,5 @@
-pool: nextops-pool
+pool: 
+ vmImage: ubuntu:latest
 
 trigger: 
   - main
