@@ -48,3 +48,46 @@ stages:
         backendAzureRmStorageAccountName: '$(nestopsstorage332)'
         backendAzureRmContainerName: '$(nextopscontainer)'
         backendAzureRmKey: '$(backendKey)'
+
+- stage: validate
+  displayName: terraforam validate
+  jobs:
+  - job: 
+    steps:
+    - task: TerraformTask@5
+      inputs:
+        provider: 'azurerm'
+        command: 'init'
+        workingDirectory: '$(workingDir)'
+        backendServiceArm: 'nextops-service'
+        backendAzureRmResourceGroupName: '$(storage-rg)'
+        backendAzureRmStorageAccountName: '$(nestopsstorage332)'
+        backendAzureRmContainerName: '$(nextopscontainer)'
+        backendAzureRmKey: '$(backendKey)'
+    - task: TerraformTask@5
+      inputs:
+        provider: 'azurerm'
+        command: 'validate'
+        workingDirectory: '$(workingDir)'
+
+- stage: plan
+  displayName: terraforam validate
+  jobs:
+  - job: 
+    steps:
+    - task: TerraformTask@5
+      inputs:
+        provider: 'azurerm'
+        command: 'init'
+        workingDirectory: '$(workingDir)'
+        backendServiceArm: 'nextops-service'
+        backendAzureRmResourceGroupName: '$(storage-rg)'
+        backendAzureRmStorageAccountName: '$(nestopsstorage332)'
+        backendAzureRmContainerName: '$(nextopscontainer)'
+        backendAzureRmKey: '$(backendKey)'
+    - task: TerraformTask@5
+      inputs:
+        provider: 'azurerm'
+        command: 'plan'
+        workingDirectory: '$(backendKey)'
+        environmentServiceNameAzureRM: 'nextops-service'
