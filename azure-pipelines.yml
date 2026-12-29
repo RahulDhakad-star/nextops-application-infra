@@ -1,93 +1,347 @@
-pool: Azure Pipelines
-
-trigger: 
-  - main
-  - feature/*
+pool:
+  name: nextops-pool
+trigger: none
 
 parameters:
-  - name: environment
-    displayName: Select Environment
-    type: string
-    default: dev
-    values:
-    - dev
-    - test
-    - prod
+- name: environment
+  displayName: Select Environment
+  type: string
+  default: dev
+  values:
+  - dev
+  - test
+  - prod
 
-  - name: action
-    displayName: Terraform Action
-    type: string
-    default: plan
-    values:
-    - plan
-    - apply
-    - destroy 
+- name: action
+  displayName: Terraform Action
+  type: string
+  default: plan
+  values:
+  - plan
+  - apply
+  - destroy
 
 variables:
+  azureServiceConnection: 'nextops-service'
+  workingDir: '$(Build.SourcesDirectory)\evirinment'
   backendResourceGroup: 'storage-rg'
   backendStorageAccount: 'nestopsstorage332'
   backendContainer: 'nextopscontainer'
   backendKey: 'nextops-${{ parameters.environment }}.tfstate'
-  azureServiceConnection: 'nextops-service'
-  workingDir: '$(Build.SourcesDirectory)\evirinment\devlopment'
+
+
 
 stages:
 
-- stage: init
-  displayName: terraforam init
+# 1. Terraform Init
+- stage: TerraformInit
+  displayName: Terraform Init
   jobs:
-  - job: 
+  - job: Init
     steps:
-    - task: TerraformTask@5
-      inputs:
-        provider: 'azurerm'
-        command: 'init'
-        workingDirectory: '$(workingDir)'
-        backendServiceArm: 'nextops-service'
-        backendAzureRmResourceGroupName: '$(storage-rg)'
-        backendAzureRmStorageAccountName: '$(nestopsstorage332)'
-        backendAzureRmContainerName: '$(nextopscontainer)'
-        backendAzureRmKey: '$(backendKey)'
+    - checkout: self
 
-- stage: validate
-  displayName: terraforam validate
-  jobs:
-  - job: 
-    steps:
-    - task: TerraformTask@5
+    - task: PowerShell@2
+      displayName: Terraform Init
       inputs:
-        provider: 'azurerm'
-        command: 'init'
+        targetType: inline
         workingDirectory: '$(workingDir)'
-        backendServiceArm: 'nextops-service'
-        backendAzureRmResourceGroupName: '$(storage-rg)'
-        backendAzureRmStorageAccountName: '$(nestopsstorage332)'
-        backendAzureRmContainerName: '$(nextopscontainer)'
-        backendAzureRmKey: '$(backendKey)'
-    - task: TerraformTask@5
-      inputs:
-        provider: 'azurerm'
-        command: 'validate'
-        workingDirectory: '$(workingDir)'
+        script: |
+          terraform version
 
-- stage: plan
-  displayName: terraforam plan
+          terraform init -backend=false -input=false
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Terraform Init Failed"
+          }
+
+# # 2. Gitleaks
+# - stage: Gitleaks
+#   displayName: Gitleaks Security Scan
+#   dependsOn: TerraformInit
+#   jobs:
+#   - job: GitleaksScan
+#     steps:
+#     - checkout: self
+
+#     - task: PowerShell@2
+#       displayName: Gitleaks Scan
+#       inputs:
+#         targetType: inline
+#         script: |
+#           Set-Location "$(Build.SourcesDirectory)"
+
+#           gitleaks detect --source . --no-git --verbose
+
+#           if ($LASTEXITCODE -ne 0) {
+#             throw "Gitleaks Scan Failed"
+#           }
+
+# # 3. Trivy
+# - stage: Trivy
+#   displayName: Trivy Security Scan
+#   dependsOn: TerraformInit
+#   jobs:
+#   - job: TrivyScan
+#     steps:
+#     - checkout: self
+
+#     - task: PowerShell@2
+#       displayName: Trivy Scan
+#       inputs:
+#         targetType: inline
+#         script: |
+#           Set-Location "$(workingDir)"
+
+#           trivy fs . --scanners secret --exit-code 1
+
+#           if ($LASTEXITCODE -ne 0) {
+#             throw "Trivy Secret Scan Failed"
+#           }
+
+#           trivy config . --severity HIGH,CRITICAL --exit-code 1
+
+#           if ($LASTEXITCODE -ne 0) {
+#             throw "Trivy Config Scan Failed"
+#           }
+
+# # 4. tfsec
+# - stage: Tfsec
+#   displayName: tfsec Security Scan
+#   dependsOn: TerraformInit
+#   jobs:
+#   - job: TfsecScan
+#     steps:
+#     - checkout: self
+
+#     - task: PowerShell@2
+#       displayName: tfsec Scan
+#       inputs:
+#         targetType: inline
+#         script: |
+#           Set-Location "$(workingDir)"
+
+#           tfsec .
+
+#           if ($LASTEXITCODE -ne 0) {
+#             throw "tfsec Scan Failed"
+#           }
+
+# # 5. Checkov
+# - stage: Checkov
+#   displayName: Checkov Security Scan
+#   dependsOn: TerraformInit
+#   jobs:
+#   - job: CheckovScan
+#     steps:
+#     - checkout: self
+
+#     - task: PowerShell@2
+#       displayName: Checkov Scan
+#       inputs:
+#         targetType: inline
+#         script: |
+#           Set-Location "$(workingDir)"
+
+#           checkov -d . --framework terraform --compact
+
+#           if ($LASTEXITCODE -ne 0) {
+#             throw "Checkov Scan Failed"
+#           }
+
+# 6. Terraform Validate
+- stage: TerraformValidate
+  displayName: Terraform Validate
+  # dependsOn:
+  # - Gitleaks
+  # - Trivy
+  # - Tfsec
+  # - Checkov
+
+  condition: succeeded()
+
   jobs:
-  - job: 
+  - job: Validate
     steps:
-    - task: TerraformTask@5
+    - checkout: self
+
+    - task: PowerShell@2
+      displayName: Terraform Init and Validate
       inputs:
-        provider: 'azurerm'
-        command: 'init'
+        targetType: inline
         workingDirectory: '$(workingDir)'
-        backendServiceArm: 'nextops-service'
-        backendAzureRmResourceGroupName: '$(storage-rg)'
-        backendAzureRmStorageAccountName: '$(nestopsstorage332)'
-        backendAzureRmContainerName: '$(nextopscontainer)'
-        backendAzureRmKey: '$(backendKey)'
-    - task: TerraformTask@5
+        script: |
+
+          # Initialize modules without remote backend
+          terraform init -backend=false -input=false
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Terraform Init Failed"
+          }
+
+          # Terraform Format
+          terraform fmt -check -recursive
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Terraform Format Check Failed"
+          }
+
+          # Terraform Validate
+          terraform validate
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Terraform Validate Failed"
+          }
+
+# 7. Terraform Plan
+- stage: TerraformPlan
+  displayName: Terraform Plan
+  dependsOn: TerraformValidate
+  jobs:
+  - job: Plan
+    steps:
+    - checkout: self
+
+    - task: AzureCLI@2
+      displayName: Terraform Plan
       inputs:
-        provider: 'azurerm'
-        command: 'plan'
-        workingDirectory: '$(backendKey)'
-        environmentServiceNameAzureRM: 'nextops-service'
+        azureSubscription: '$(azureServiceConnection)'
+        scriptType: ps
+        scriptLocation: inlineScript
+        addSpnToEnvironment: true
+        workingDirectory: '$(workingDir)'
+        inlineScript: |
+
+          $env:ARM_USE_CLI = "true"
+
+          terraform init -input=false `
+            -backend-config="resource_group_name=$(backendResourceGroup)" `
+            -backend-config="storage_account_name=$(backendStorageAccount)" `
+            -backend-config="container_name=$(backendContainer)" `
+            -backend-config="key=$(backendKey)"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Terraform Backend Init Failed"
+          }
+
+          terraform plan -input=false `
+            -var-file="${{ parameters.environment }}.tfvars" `
+            -out=tfplan
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Terraform Plan Failed"
+          }
+
+    - task: PublishPipelineArtifact@1
+      displayName: Publish Terraform Plan
+      inputs:
+        targetPath: '$(workingDir)\tfplan'
+        artifact: terraform-plan
+
+# 8. Manual Approval
+- stage: ManualApproval
+  displayName: Manual Approval
+  dependsOn: TerraformPlan
+  condition: and(succeeded(), ne('${{ parameters.action }}', 'plan'), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+
+  jobs:
+  - job: Approval
+    pool: server
+    steps:
+    - task: ManualValidation@1
+      timeoutInMinutes: 1440
+      inputs:
+        notifyUsers: 'rahuldhakad332@gmail.com'
+        instructions: 'Review Terraform plan before deployment or destruction.'
+        onTimeout: reject
+
+# 9. Terraform Apply
+- stage: TerraformApply
+  displayName: Terraform Apply
+  dependsOn: ManualApproval
+  condition: and(succeeded(), eq('${{ parameters.action }}', 'apply'))
+
+  jobs:
+  - job: Apply
+    steps:
+    - checkout: self
+
+    - task: DownloadPipelineArtifact@2
+      displayName: Download Terraform Plan
+      inputs:
+        artifact: terraform-plan
+        path: '$(Pipeline.Workspace)\terraform-plan'
+
+    - task: AzureCLI@2
+      displayName: Terraform Apply
+      inputs:
+        azureSubscription: '$(azureServiceConnection)'
+        scriptType: ps
+        scriptLocation: inlineScript
+        workingDirectory: '$(workingDir)'
+        inlineScript: |
+
+          $env:ARM_USE_CLI = "true"
+
+          terraform init -input=false `
+            -backend-config="resource_group_name=$(backendResourceGroup)" `
+            -backend-config="storage_account_name=$(backendStorageAccount)" `
+            -backend-config="container_name=$(backendContainer)" `
+            -backend-config="key=$(backendKey)"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Terraform Init Failed"
+          }
+
+          terraform apply -input=false `
+            "$(Pipeline.Workspace)\terraform-plan\tfplan"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Terraform Apply Failed"
+          }
+
+# # 10. Terraform Destroy
+# - stage: TerraformDestroy
+#   displayName: Terraform Destroy
+#   dependsOn: ManualApproval
+#   condition: and(succeeded(), eq('${{ parameters.action }}', 'destroy'))
+
+#   jobs:
+#   - job: Destroy
+#     steps:
+#     - checkout: self
+
+#     - task: AzureCLI@2
+#       displayName: Terraform Destroy
+#       inputs:
+#         azureSubscription: '$(azureServiceConnection)'
+#         scriptType: pscore
+#         scriptLocation: inlineScript
+#         workingDirectory: '$(workingDir)'
+#         inlineScript: |
+
+#           $env:ARM_USE_CLI = "true"
+
+#           terraform init -input=false `
+#             -backend-config="resource_group_name=$(backendResourceGroup)" `
+#             -backend-config="storage_account_name=$(backendStorageAccount)" `
+#             -backend-config="container_name=$(backendContainer)" `
+#             -backend-config="key=$(backendKey)"
+
+#           if ($LASTEXITCODE -ne 0) {
+#             throw "Terraform Init Failed"
+#           }
+
+#           terraform plan -destroy -input=false `
+#             -var-file="${{ parameters.environment }}.tfvars" `
+#             -out=destroy.tfplan
+
+#           if ($LASTEXITCODE -ne 0) {
+#             throw "Terraform Destroy Plan Failed"
+#           }
+
+#           terraform apply -input=false destroy.tfplan
+
+#           if ($LASTEXITCODE -ne 0) {
+#             throw "Terraform Destroy Failed"
+#           }
