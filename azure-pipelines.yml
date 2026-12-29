@@ -71,7 +71,7 @@ stages:
         workingDirectory: '$(workingDir)'
 
 - stage: plan
-  displayName: terraforam validate
+  displayName: terraforam plan
   jobs:
   - job: 
     steps:
